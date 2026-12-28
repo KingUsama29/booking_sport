@@ -1,0 +1,22 @@
+# Exclude secrets, local keys, agent files, tests, docs, and host node_modules
+.git
+.gitignore
+.env
+.env.*
+keys/
+*.pem
+*.key
+.agents/
+.agent/
+_agents/
+_agent/
+AGENTS.md
+GEMINI.md
+CLAUDE.md
+docs/
+dokumen/
+postman/
+node_modules/
+coverage/
+*.log
+

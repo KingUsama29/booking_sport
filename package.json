@@ -1,0 +1,37 @@
+{
+  "name": "booking-sport-microservices",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Backend REST API Microservices Sistem Reservasi Lapangan Olahraga (Node.js + Express + PostgreSQL + Midtrans)",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "setup:keys": "node scripts/generate-keys.js",
+    "setup:env": "node scripts/init-env.js",
+    "setup": "npm run setup:keys && npm run setup:env",
+    "infra:up": "docker compose up -d postgres mailpit",
+    "infra:down": "docker compose down",
+    "infra:reset": "docker compose down -v",
+    "docker:full:up": "docker compose --profile full up -d --build",
+    "docker:full:down": "docker compose --profile full down",
+    "dev": "concurrently --kill-others-on-fail -n gateway,auth,pricing,notif,user,venue,booking,payment,katalog,laporan \"npm start --workspace=@booking-sport/api-gateway\" \"npm start --workspace=@booking-sport/auth-service\" \"npm start --workspace=@booking-sport/pricing-service\" \"npm start --workspace=@booking-sport/notification-service\" \"npm start --workspace=@booking-sport/user-service\" \"npm start --workspace=@booking-sport/venue-service\" \"npm start --workspace=@booking-sport/booking-service\" \"npm start --workspace=@booking-sport/payment-service\" \"npm start --workspace=@booking-sport/katalog-aggregator\" \"npm start --workspace=@booking-sport/laporan-aggregator\"",
+    "test": "vitest run",
+    "test:shared": "vitest run packages/shared/tests",
+    "test:e2e": "node scripts/smoke-full-system.js",
+    "test:chaos": "node scripts/test-chaos-and-e2e.js",
+    "test:midtrans": "node scripts/test-midtrans-live.js",
+    "audit:db": "node scripts/audit-db-privileges.js"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "supertest": "^7.1.0",
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
+

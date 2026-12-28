@@ -1,0 +1,292 @@
+# ==============================================================================
+# Booking Sport Microservices — Docker Compose
+#
+# Mode 1 (Daily Dev — Infra only + `npm run dev` on host):
+#   docker compose up -d postgres mailpit
+#   npm run dev
+#
+# Mode 2 (Full Isolated Microservices Demo — ONLY api-gateway:3100 exposed!):
+#   docker compose --profile full up -d --build
+# ==============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: booking_sport_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres_dev_pass}
+      POSTGRES_DB: postgres
+      TZ: Asia/Jakarta
+    ports:
+      - "${POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal_net
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: booking_sport_mailpit
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+      - "${SMTP_PORT:-1025}:1025"
+    networks:
+      - internal_net
+
+  # ============================================================================
+  # PERSISTENCE SERVICES (4) — Internal network ONLY, each connects ONLY to its own DB
+  # ============================================================================
+  user-service:
+    build: .
+    container_name: booking_sport_user_service
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/user-service/src/server.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      USER_SERVICE_PORT: 3004
+      USER_DB_URL: postgresql://user_svc:user_svc_pass@postgres:5432/user_db
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal_net
+
+  venue-service:
+    build: .
+    container_name: booking_sport_venue_service
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/venue-service/src/server.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      VENUE_SERVICE_PORT: 3005
+      VENUE_DB_URL: postgresql://venue_svc:venue_svc_pass@postgres:5432/venue_db
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal_net
+
+  booking-service:
+    build: .
+    container_name: booking_sport_booking_service
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/booking-service/src/server.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      BOOKING_SERVICE_PORT: 3006
+      BOOKING_DB_URL: postgresql://booking_svc:booking_svc_pass@postgres:5432/booking_db
+      VENUE_SERVICE_URL: http://venue-service:3005
+      PRICING_SERVICE_URL: http://pricing-service:3002
+      PAYMENT_SERVICE_URL: http://payment-service:3007
+      NOTIFICATION_SERVICE_URL: http://notification-service:3003
+      USER_SERVICE_URL: http://user-service:3004
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      INTERNAL_HTTP_TIMEOUT_MS: ${INTERNAL_HTTP_TIMEOUT_MS:-3000}
+      BOOKING_EXPIRY_MINUTES: ${BOOKING_EXPIRY_MINUTES:-15}
+      BOOKING_CRON_GRACE_SECONDS: ${BOOKING_CRON_GRACE_SECONDS:-30}
+      BOOKING_CRON_SCHEDULE: ${BOOKING_CRON_SCHEDULE:-* * * * *}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal_net
+
+  payment-service:
+    build: .
+    container_name: booking_sport_payment_service
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/payment-service/src/server.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      PAYMENT_SERVICE_PORT: 3007
+      PAYMENT_DB_URL: postgresql://payment_svc:payment_svc_pass@postgres:5432/payment_db
+      BOOKING_SERVICE_URL: http://booking-service:3006
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      INTERNAL_HTTP_TIMEOUT_MS: ${INTERNAL_HTTP_TIMEOUT_MS:-3000}
+      MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY}
+      MIDTRANS_SNAP_URL: ${MIDTRANS_SNAP_URL:-https://app.sandbox.midtrans.com/snap/v1/transactions}
+      MIDTRANS_API_BASE_URL: ${MIDTRANS_API_BASE_URL:-https://api.sandbox.midtrans.com}
+      MIDTRANS_TIMEOUT_MS: ${MIDTRANS_TIMEOUT_MS:-5000}
+      BOOKING_EXPIRY_MINUTES: ${BOOKING_EXPIRY_MINUTES:-15}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal_net
+
+  # ============================================================================
+  # STATELESS SERVICES (3) — Internal network ONLY, zero database access
+  # ============================================================================
+  auth-service:
+    build: .
+    container_name: booking_sport_auth_service
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/auth-service/src/server.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      AUTH_SERVICE_PORT: 3001
+      USER_SERVICE_URL: http://user-service:3004
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      INTERNAL_HTTP_TIMEOUT_MS: ${INTERNAL_HTTP_TIMEOUT_MS:-3000}
+      JWT_PRIVATE_KEY_PATH: /run/secrets/jwt-private.pem
+      JWT_ISSUER: ${JWT_ISSUER:-booking-sport-auth}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-booking-sport-api}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+    volumes:
+      # ONLY auth-service mounts the RS256 private key (read-only)
+      - ./keys/jwt-private.pem:/run/secrets/jwt-private.pem:ro
+    depends_on:
+      - user-service
+    networks:
+      - internal_net
+
+  pricing-service:
+    build: .
+    container_name: booking_sport_pricing_service
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/pricing-service/src/server.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      PRICING_SERVICE_PORT: 3002
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+    networks:
+      - internal_net
+
+  notification-service:
+    build: .
+    container_name: booking_sport_notification_service
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/notification-service/src/server.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      NOTIFICATION_SERVICE_PORT: 3003
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_SECURE: "false"
+      SMTP_REQUIRE_TLS: "false"
+      SMTP_FROM: ${SMTP_FROM:-no-reply@bookingsport.local}
+    depends_on:
+      - mailpit
+    networks:
+      - internal_net
+
+  # ============================================================================
+  # AGGREGATION SERVICES (2) — Internal network ONLY, zero database access
+  # ============================================================================
+  katalog-aggregator:
+    build: .
+    container_name: booking_sport_katalog_aggregator
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/katalog-aggregator/src/server.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      KATALOG_AGGREGATOR_PORT: 3008
+      VENUE_SERVICE_URL: http://venue-service:3005
+      BOOKING_SERVICE_URL: http://booking-service:3006
+      PRICING_SERVICE_URL: http://pricing-service:3002
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      INTERNAL_HTTP_TIMEOUT_MS: ${INTERNAL_HTTP_TIMEOUT_MS:-3000}
+    depends_on:
+      - venue-service
+      - booking-service
+      - pricing-service
+    networks:
+      - internal_net
+
+  laporan-aggregator:
+    build: .
+    container_name: booking_sport_laporan_aggregator
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/laporan-aggregator/src/server.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LAPORAN_AGGREGATOR_PORT: 3009
+      VENUE_SERVICE_URL: http://venue-service:3005
+      BOOKING_SERVICE_URL: http://booking-service:3006
+      PAYMENT_SERVICE_URL: http://payment-service:3007
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      INTERNAL_HTTP_TIMEOUT_MS: ${INTERNAL_HTTP_TIMEOUT_MS:-3000}
+    depends_on:
+      - venue-service
+      - booking-service
+      - payment-service
+    networks:
+      - internal_net
+
+  # ============================================================================
+  # SINGLE PUBLIC ENTRY POINT — ONLY container publishing an app port (3100)
+  # ============================================================================
+  api-gateway:
+    build: .
+    container_name: booking_sport_api_gateway
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["node", "services/api-gateway/src/server.js"]
+    ports:
+      - "${API_GATEWAY_PORT:-3100}:3000"
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      API_GATEWAY_PORT: 3000
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      JWT_PUBLIC_KEY_PATH: /run/secrets/jwt-public.pem
+      JWT_ISSUER: ${JWT_ISSUER:-booking-sport-auth}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-booking-sport-api}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3100}
+      AUTH_SERVICE_URL: http://auth-service:3001
+      USER_SERVICE_URL: http://user-service:3004
+      VENUE_SERVICE_URL: http://venue-service:3005
+      BOOKING_SERVICE_URL: http://booking-service:3006
+      PAYMENT_SERVICE_URL: http://payment-service:3007
+      KATALOG_AGGREGATOR_URL: http://katalog-aggregator:3008
+      LAPORAN_AGGREGATOR_URL: http://laporan-aggregator:3009
+    volumes:
+      # api-gateway holds ONLY the public key (never the private key)
+      - ./keys/jwt-public.pem:/run/secrets/jwt-public.pem:ro
+    depends_on:
+      - auth-service
+      - user-service
+      - venue-service
+      - booking-service
+      - payment-service
+      - katalog-aggregator
+      - laporan-aggregator
+    networks:
+      - internal_net
+
+volumes:
+  pg_data:
+
+networks:
+  internal_net:
+    driver: bridge

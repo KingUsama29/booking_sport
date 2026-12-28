@@ -1,0 +1,541 @@
+{
+  "info": {
+    "name": "Booking Sport — Microservices REST API",
+    "description": "Koleksi lengkap pengujian 7 proses bisnis + validasi keamanan (RS256, RBAC, anti-overlap 409, SHA-512 Webhook, Laporan Owner) untuk Sistem Reservasi Lapangan Olahraga melalui API Gateway.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "00 - Health Check",
+      "item": [
+        {
+          "name": "Gateway Liveness (/healthz)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/healthz"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Gateway healthy (200)', () => pm.response.to.have.status(200));",
+                  "pm.test('X-Request-ID propagated', () => pm.expect(pm.response.headers.get('X-Request-ID')).to.be.ok);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6.1 - Daftar & Login (Auth + User Service)",
+      "item": [
+        {
+          "name": "Register Owner (Pemilik Lapangan)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nama\": \"Pemilik GOR Nusantara\",\n  \"email\": \"{{owner_email}}\",\n  \"password\": \"{{default_password}}\",\n  \"role\": \"owner\"\n}"
+            },
+            "url": "{{base_url}}/users"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Created (201) or already registered (409)', () => pm.expect([201, 409]).to.include(pm.response.code));",
+                  "const body = pm.response.json();",
+                  "if (pm.response.code === 201) {",
+                  "  pm.test('password_hash never leaked', () => pm.expect(body.data.password_hash).to.be.undefined);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register Customer (Pelanggan)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nama\": \"Budi Pelanggan\",\n  \"email\": \"{{customer_email}}\",\n  \"password\": \"{{default_password}}\",\n  \"role\": \"customer\"\n}"
+            },
+            "url": "{{base_url}}/users"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Created (201) or already registered (409)', () => pm.expect([201, 409]).to.include(pm.response.code));",
+                  "const body = pm.response.json();",
+                  "if (pm.response.code === 201) {",
+                  "  pm.test('password_hash never leaked', () => pm.expect(body.data.password_hash).to.be.undefined);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login Owner (Auto-Save owner_token)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{owner_email}}\",\n  \"password\": \"{{default_password}}\"\n}"
+            },
+            "url": "{{base_url}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login Owner 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json().data;",
+                  "pm.environment.set('owner_token', data.access_token);",
+                  "pm.test('Role is owner', () => pm.expect(data.user.role).to.eql('owner'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login Customer (Auto-Save customer_token)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{customer_email}}\",\n  \"password\": \"{{default_password}}\"\n}"
+            },
+            "url": "{{base_url}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login Customer 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json().data;",
+                  "pm.environment.set('customer_token', data.access_token);",
+                  "pm.test('Role is customer', () => pm.expect(data.user.role).to.eql('customer'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Profile Saya (GET /users/me)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customer_token}}" }],
+            "url": "{{base_url}}/users/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Profile 200', () => pm.response.to.have.status(200));",
+                  "pm.test('No password_hash', () => pm.expect(pm.response.json().data.password_hash).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Security] Login Password Salah (Anti-Enumeration 401)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{customer_email}}\",\n  \"password\": \"SalahBanget123!\"\n}"
+            },
+            "url": "{{base_url}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Unauthorized 401', () => pm.response.to.have.status(401));",
+                  "pm.test('Generic error message', () => pm.expect(pm.response.json().error.code).to.eql('INVALID_CREDENTIALS'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6.6 - Kelola Data Lapangan (Venue Service — Owner Only)",
+      "item": [
+        {
+          "name": "Buat Venue + Lapangan + Tarif (Owner)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{owner_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"venue\": {\n    \"nama\": \"GOR Nusantara Arena\",\n    \"alamat\": \"Jl. Merdeka No. 10\",\n    \"kota\": \"Bandung\",\n    \"jam_buka\": \"08:00\",\n    \"jam_tutup\": \"22:00\"\n  },\n  \"nama\": \"Lapangan Futsal Sintetis 1\",\n  \"jenis\": \"futsal\",\n  \"tariff\": {\n    \"harga_reguler\": 100000,\n    \"harga_peak\": 150000,\n    \"peak_start\": \"18:00\",\n    \"peak_end\": \"22:00\"\n  }\n}"
+            },
+            "url": "{{base_url}}/fields"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Field created (201)', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json().data;",
+                  "pm.environment.set('field_id', data.id);",
+                  "pm.environment.set('venue_id', data.venue_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Tarif & Jam Tutup Lapangan (Owner)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{owner_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tariff\": {\n    \"harga_reguler\": 100000,\n    \"harga_peak\": 150000\n  },\n  \"jam_tutup\": \"22:00\"\n}"
+            },
+            "url": "{{base_url}}/fields/{{field_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Field updated (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Security RBAC] Customer Coba Tambah Lapangan (Harus 403)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{customer_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"venue_id\": \"{{venue_id}}\",\n  \"nama\": \"Lapangan Ilegal\",\n  \"jenis\": \"futsal\",\n  \"tariff\": {\n    \"harga_reguler\": 50000,\n    \"harga_peak\": 70000,\n    \"peak_start\": \"18:00\",\n    \"peak_end\": \"22:00\"\n  }\n}"
+            },
+            "url": "{{base_url}}/fields"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Forbidden 403 for customer', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6.2 - Cari Lapangan & Cek Slot (Katalog Aggregator — Public)",
+      "item": [
+        {
+          "name": "Cari Katalog Lapangan & Slot Kosong (Tanpa Login)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/katalog?tanggal={{booking_date}}&jenis=futsal&kota=bandung",
+              "host": ["{{base_url}}"],
+              "path": ["katalog"],
+              "query": [
+                { "key": "tanggal", "value": "{{booking_date}}" },
+                { "key": "jenis", "value": "futsal" },
+                { "key": "kota", "value": "bandung" }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Katalog 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json().data;",
+                  "pm.test('Returns lapangan list with slots & prices', () => {",
+                  "  pm.expect(data.lapangan).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6.3 - Buat Reservasi & Bayar DP (Booking + Payment + Midtrans Snap)",
+      "item": [
+        {
+          "name": "Buat Reservasi 19:00-20:00 (Auto-Save order_id & redirect_url)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{customer_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"field_id\": \"{{field_id}}\",\n  \"tanggal\": \"{{booking_date}}\",\n  \"jam_mulai\": \"19:00\",\n  \"durasi_jam\": 1\n}"
+            },
+            "url": "{{base_url}}/reservasi"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Reservation PENDING created (201)', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json().data;",
+                  "pm.environment.set('booking_id', data.id);",
+                  "pm.environment.set('order_id', data.order_id);",
+                  "pm.environment.set('dp_amount', String(data.dp_amount));",
+                  "pm.environment.set('redirect_url', data.payment.redirect_url);",
+                  "pm.test('DP is 50% server-side & redirect_url present', () => {",
+                  "  pm.expect(data.dp_amount).to.eql(Math.ceil(data.total_amount * 0.5));",
+                  "  pm.expect(data.payment.redirect_url).to.include('midtrans.com');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Anti Double-Booking] Pesan Slot Bentrok Sama (Harus 409 Conflict)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{customer_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"field_id\": \"{{field_id}}\",\n  \"tanggal\": \"{{booking_date}}\",\n  \"jam_mulai\": \"19:00\",\n  \"durasi_jam\": 1\n}"
+            },
+            "url": "{{base_url}}/reservasi"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Slot conflict rejected (409)', () => pm.response.to.have.status(409));",
+                  "pm.test('Error code SLOT_CONFLICT', () => pm.expect(pm.response.json().error.code).to.eql('SLOT_CONFLICT'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Lihat Detail Reservasi Saya (GET /reservasi/:id)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customer_token}}" }],
+            "url": "{{base_url}}/reservasi/{{booking_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Detail booking 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Lihat Detail Pembayaran Booking (GET /payments/booking/:bookingId)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customer_token}}" }],
+            "url": "{{base_url}}/payments/booking/{{booking_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Payment detail 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6.4 - Konfirmasi Pembayaran via Webhook Midtrans",
+      "item": [
+        {
+          "name": "[Security] Webhook Signature Palsu (Harus 403)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{order_id}}\",\n  \"status_code\": \"200\",\n  \"gross_amount\": \"{{dp_amount}}.00\",\n  \"signature_key\": \"0000000000000000000000000000000000000000000000000000000000000000\",\n  \"transaction_status\": \"settlement\",\n  \"payment_type\": \"qris\"\n}"
+            },
+            "url": "{{base_url}}/payments/webhook"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Invalid signature rejected (403)', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Simulasi Webhook Midtrans Settlement (Auto SHA-512 dari env midtrans_server_key)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{order_id}}\",\n  \"status_code\": \"200\",\n  \"gross_amount\": \"{{dp_amount}}.00\",\n  \"signature_key\": \"{{computed_signature}}\",\n  \"transaction_status\": \"settlement\",\n  \"payment_type\": \"qris\"\n}"
+            },
+            "url": "{{base_url}}/payments/webhook"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const orderId = pm.environment.get('order_id');",
+                  "const grossAmount = pm.environment.get('dp_amount') + '.00';",
+                  "const serverKey = pm.environment.get('midtrans_server_key');",
+                  "const sig = CryptoJS.SHA512(orderId + '200' + grossAmount + serverKey).toString(CryptoJS.enc.Hex);",
+                  "pm.environment.set('computed_signature', sig);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));",
+                  "pm.test('Booking confirmed or idempotent duplicate', () => {",
+                  "  pm.expect(['CONFIRMED', 'DUPLICATE_PAID_IGNORED']).to.include(pm.response.json().data.outcome);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6.7 - Laporan Pemilik (Laporan Aggregator — Owner Only)",
+      "item": [
+        {
+          "name": "Lihat Laporan Pendapatan DP & Jam Terpakai (Owner)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{owner_token}}" }],
+            "url": {
+              "raw": "{{base_url}}/laporan?dari=2026-01-01&sampai=2028-12-31",
+              "host": ["{{base_url}}"],
+              "path": ["laporan"],
+              "query": [
+                { "key": "dari", "value": "2026-01-01" },
+                { "key": "sampai", "value": "2028-12-31" }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Laporan Owner 200', () => pm.response.to.have.status(200));",
+                  "const ringkasan = pm.response.json().data.ringkasan;",
+                  "pm.test('Has ringkasan fields', () => {",
+                  "  pm.expect(ringkasan).to.have.property('total_dp_diterima');",
+                  "  pm.expect(ringkasan).to.have.property('total_jam_terpakai');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Security RBAC] Customer Coba Buka Laporan (Harus 403)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customer_token}}" }],
+            "url": "{{base_url}}/laporan?dari=2026-01-01&sampai=2028-12-31"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Forbidden 403 for customer', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+
